@@ -32,6 +32,12 @@ define('KHP_GRADE_TABLE', 'S:110,A:100,B:85,C:70');
 // 達成率の上限（%）
 define('KHP_RATE_CAP', 120);
 
+// AI の窓口(MCP・読むだけ)。Claude などの AI に、職の一覧・欠員・職務と目標・前任までのタスクの記録(引き継ぎ)を読ませる。
+// 職・任命・職務・タスクを書き換えることはできない。呼び出しは khrpost_data/api_log.json に残る。
+// 合言葉は php -r "echo bin2hex(random_bytes(32));" で作る(32文字以上)。空なら窓口は閉じている。
+// 手元の PC には khrpost_mcp.php を置く(使い方はそのファイルの先頭)。
+define('KHP_API_TOKEN', '');
+
 // デモモード（true だとデータが定期初期化される想定の表示になる）
 define('KHP_DEMO', false);
 

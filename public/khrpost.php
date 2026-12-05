@@ -46,6 +46,7 @@ if (!defined('KHP_GRADE_TABLE'))    { define('KHP_GRADE_TABLE', 'S:110,A:100,B:8
 if (!defined('KHP_RATE_CAP'))       { define('KHP_RATE_CAP', 120); }
 if (!defined('KHP_DEMO'))           { define('KHP_DEMO', false); }
 if (!defined('KHP_DATA_DIR'))       { define('KHP_DATA_DIR', __DIR__ . '/khrpost_data'); }
+if (!defined('KHP_API_TOKEN'))      { define('KHP_API_TOKEN', ''); }   // AI の窓口(?api=mcp・読むだけ)の合言葉。空なら閉じている(2026-12-05)
 
 /* ================= ユーティリティ ================= */
 
@@ -118,7 +119,7 @@ function khp_can($actor, $action) {
         'staff' => array('duty.create', 'duty.edit', 'task.create', 'task.edit'),
         'admin' => array('duty.create', 'duty.edit', 'task.create', 'task.edit',
                          'post.manage', 'assignment.manage'),
-        'ai'    => array('task.create'),   // AI連携はタスクの下書きだけ
+        'ai'    => array('task.create', 'ai.read'),   // AI連携はタスクの下書きと、AI の窓口(?api=mcp)で読むことだけ
     );
     return isset($rules[$actor]) && in_array($action, $rules[$actor], true);
 }
@@ -483,6 +484,79 @@ function khp_delete_btn($action, $hidden, $label, $confirm) {
 /* ================= ここから画面 ================= */
 
 if (PHP_SAPI === 'cli') { return; }
+
+/* ================= AI の窓口(MCP・読むだけ・2026-12-05) =================
+ * POST khrpost.php?api=mcp  JSON {cmd, args, agent}  ヘッダー X-KHP-Token: KHP_API_TOKEN
+ * 手元の PC の khrpost_mcp.php(ブリッジ)が呼ぶ。関門は khp_can('ai', 'ai.read')。台帳は書かない。
+ * 後任が「この職で前任が何をしてきたか」を AI に聞いて読む、という使い方が芯。
+ * 呼び出しは khrpost_data/api_log.json に残る(新しい2000件)。PHP 7.0+。
+ */
+function khp_api_out($code, $data) {
+    http_response_code($code);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+function khp_api_post_row($p) {
+    $st = khp_post_status($p); $sc = khp_post_score((int)$p['id']);
+    $label = array('vacant' => '欠員', 'over' => '定員超え', 'filled' => '充足');
+    return array('id' => (int)$p['id'], 'name' => $p['name'], 'memo' => $p['memo'], 'holders' => khp_post_holders((int)$p['id']),
+        'status' => $label[$st['state']] . '（' . $st['filled'] . '/' . $st['need'] . '）', 'score' => $sc['score'] === null ? null : round($sc['score'], 1), 'grade' => $sc['grade']);
+}
+function khp_api_run() {
+    if (strlen(KHP_API_TOKEN) < 32) { http_response_code(404); exit; }
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') { khp_api_out(405, array('ok' => false, 'error' => 'POST で呼んでください')); }
+    $given = isset($_SERVER['HTTP_X_KHP_TOKEN']) ? (string)$_SERVER['HTTP_X_KHP_TOKEN'] : '';
+    if ($given === '' || !hash_equals(KHP_API_TOKEN, $given)) { usleep(300000); khp_api_out(401, array('ok' => false, 'error' => '合言葉が違います')); }
+    $in = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($in)) { khp_api_out(400, array('ok' => false, 'error' => 'JSON で送ってください')); }
+    khp_assert('ai', 'ai.read');
+    $cmd = isset($in['cmd']) ? (string)$in['cmd'] : '';
+    $a = (isset($in['args']) && is_array($in['args'])) ? $in['args'] : array();
+    $agent = isset($in['agent']) ? mb_substr(preg_replace('/[^\p{L}\p{N} ._-]/u', '', (string)$in['agent']), 0, 30, 'UTF-8') : 'AI';
+    $pdo = khp_pdo();
+    $pid = isset($a['post_id']) ? (int)$a['post_id'] : 0;
+    $getPost = function ($id) use ($pdo) { $st = $pdo->prepare('SELECT * FROM posts WHERE id=? AND active=1'); $st->execute(array($id)); return $st->fetch(PDO::FETCH_ASSOC); };
+    $res = null;
+    switch ($cmd) {
+        case 'posts':
+            $res = array();
+            foreach ($pdo->query('SELECT * FROM posts WHERE active=1 ORDER BY id')->fetchAll(PDO::FETCH_ASSOC) as $p) { $res[] = khp_api_post_row($p); }
+            break;
+        case 'vacant':
+            $res = array();
+            foreach ($pdo->query('SELECT * FROM posts WHERE active=1 ORDER BY id')->fetchAll(PDO::FETCH_ASSOC) as $p) { if (khp_post_status($p)['state'] === 'vacant') { $res[] = khp_api_post_row($p); } }
+            break;
+        case 'post':
+        case 'handover':
+            $p = $getPost($pid);
+            if (!$p) { khp_api_out(404, array('ok' => false, 'error' => 'その職はありません（post_id は posts の id）')); }
+            $sc = khp_post_score($pid); $duties = array();
+            foreach ($sc['duties'] as $d) {
+                $duties[] = array('id' => (int)$d['id'], 'job' => $d['job_memo'], 'responsibility' => $d['resp_memo'], 'goal' => $d['goal_memo'],
+                    'target' => (float)$d['target_value'] > 0 ? (float)$d['target_value'] . $d['unit'] : '', 'done' => (int)$d['actual'], 'rate' => $d['rate'] === null ? null : round($d['rate'], 1));
+            }
+            $lim = $cmd === 'handover' ? 500 : max(1, min(100, isset($a['limit']) ? (int)$a['limit'] : 20));
+            $st = $pdo->prepare('SELECT t.*, d.goal_memo FROM tasks t LEFT JOIN duties d ON d.id=t.duty_id WHERE t.post_id=? ORDER BY t.done_on DESC, t.id DESC LIMIT ' . $lim);
+            $st->execute(array($pid)); $tasks = array();
+            foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $t) { $tasks[] = array('on' => $t['done_on'], 'goal' => (string)$t['goal_memo'], 'todo' => $t['todo'], 'done' => $t['done'], 'by' => khp_emp_name($t['emp_key'])); }
+            $st = $pdo->prepare('SELECT * FROM assignments WHERE post_id=? ORDER BY from_date'); $st->execute(array($pid)); $hist = array();
+            foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) { $hist[] = array('who' => khp_emp_name($r['emp_key']), 'from' => $r['from_date'], 'to' => $r['to_date'] === '' ? '現在' : $r['to_date']); }
+            $res = khp_api_post_row($p) + array('duties' => $duties, 'tasks' => $tasks, 'assignments' => $hist);
+            break;
+        default:
+            khp_api_out(400, array('ok' => false, 'error' => 'その操作はありません: ' . $cmd));
+    }
+    if (is_dir(KHP_DATA_DIR) && ($fp = @fopen(KHP_DATA_DIR . '/api_log.json', 'c+b'))) {
+        flock($fp, LOCK_EX); $log = json_decode(stream_get_contents($fp), true); if (!is_array($log)) { $log = array(); }
+        $log[] = array('at' => khp_now(), 'cmd' => $cmd, 'post_id' => $pid, 'agent' => $agent !== '' ? $agent : 'AI');
+        if (count($log) > 2000) { $log = array_slice($log, -2000); }
+        rewind($fp); ftruncate($fp, 0); fwrite($fp, json_encode($log, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT)); fflush($fp); flock($fp, LOCK_UN); fclose($fp);
+    }
+    khp_api_out(200, array('ok' => true, 'result' => $res));
+}
+if (isset($_GET['api']) && $_GET['api'] === 'mcp') { khp_api_run(); }
 
 // 社員マスタが無ければ誰も任命できない。黙って空の画面を出さず、設置手順を出す。
 if (!khp_emp_master_ok()) {

@@ -6,6 +6,7 @@
 
 - 1ファイルPHP + SQLite。レンタルサーバーにアップロードするだけで動く
 - PHP 7.0 以上 / `pdo_sqlite`
+- **AI の窓口(MCP)**: Claude などの AI が、職の一覧・欠員・職務と目標・前任までのタスクの記録を読む(`khrpost.php?api=mcp`＋手元の `khrpost_mcp.php`)。後任の引き継ぎに使う。読むだけ。`KHP_API_TOKEN` が空なら閉じている
 - デモ: https://proto.exbridge.jp/khrpost/
 
 ---

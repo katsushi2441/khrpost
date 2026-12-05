@@ -10,7 +10,7 @@ stamp=$(date +%Y%m%d)
 zip="outputs/khrpost-${stamp}.zip"
 rm -f "$zip"
 zip -r "$zip" \
-  public/khrpost.php public/khrpost_config.php.example \
+  public/khrpost.php public/khrpost_mcp.php public/khrpost_config.php.example \
   public/khrpost_assets public/khrpost_data/.htaccess \
   scripts/check_khrpost.php scripts/seed_demo.php \
   skills README.md DESIGN.md LICENSE \

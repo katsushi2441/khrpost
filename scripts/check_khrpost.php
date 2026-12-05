@@ -46,6 +46,9 @@ t('管理者は職を作れる',                           khp_can('admin', 'pos
 t('管理者は任命できる',                           khp_can('admin', 'assignment.manage'));
 t('AI連携はタスクの下書きだけ',                   khp_can('ai', 'task.create'));
 t('AI連携はセットを登録できない',                 !khp_can('ai', 'duty.create'));
+t('AI の窓口は読むだけ(職・任命の管理はできない)', khp_can('ai', 'ai.read') && !khp_can('ai', 'post.manage') && !khp_can('ai', 'assignment.manage'));
+$khpSrc = file_get_contents(dirname(__DIR__) . '/public/khrpost.php');
+t('AI の窓口は合言葉が無ければ閉じている', strpos($khpSrc, 'if (strlen(KHP_API_TOKEN) < 32) { http_response_code(404); exit; }') !== false);
 t('未知のロールは何もできない',                   !khp_can('guest', 'task.create'));
 
 echo "== 2. 達成率と等級 ==\n";
