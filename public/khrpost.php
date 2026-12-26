@@ -287,8 +287,16 @@ function khp_post_holders($postId, $today = null) {
 
 /* ================= 認証 ================= */
 
+/** この置き場を表す印。同じドメインに会社ごとにいくつも置いたとき、ログインが混ざらないように使う。 */
+function khp_place_id() { return hash('sha256', __DIR__); }
 function khp_session_start() {
-    if (session_status() === PHP_SESSION_NONE) { session_name('khrpost'); session_start(); }
+    if (session_status() !== PHP_SESSION_NONE) { return; }
+    session_name('khrpost' . substr(khp_place_id(), 0, 12));
+    session_start();
+    // 別の置き場で作られたログインは使わない（元のログインは消さずに、新しい空のセッションに替える）
+    if (isset($_SESSION['khp_place']) && $_SESSION['khp_place'] === khp_place_id()) { return; }
+    if (!empty($_SESSION)) { session_regenerate_id(false); $_SESSION = array(); }
+    $_SESSION['khp_place'] = khp_place_id();
 }
 function khp_login_admin($password) {
     if (KHP_PASSWORD_HASH !== '') { return password_verify($password, KHP_PASSWORD_HASH); }
@@ -596,18 +604,26 @@ try {
         $pw   = isset($_POST['password']) ? (string)$_POST['password'] : '';
         if ($code === '') {
             if (!khp_login_admin($pw)) { khp_login_page('管理者パスワードが違います'); exit; }
-            $_SESSION['actor'] = 'admin'; $_SESSION['emp_key'] = '';
+            session_regenerate_id(true); $_SESSION['actor'] = 'admin'; $_SESSION['emp_key'] = '';
         } else {
             $emp = khp_emp_by_code($code);
             if (!$emp || $emp['status'] !== 'active') { khp_login_page('社員コードが見つからないか、在籍中ではありません'); exit; }
             if (KHP_STAFF_PASSWORD === '' || !hash_equals(KHP_STAFF_PASSWORD, $pw)) {
                 khp_login_page('パスワードが違います'); exit;
             }
-            $_SESSION['actor'] = 'staff'; $_SESSION['emp_key'] = $emp['key'];
+            session_regenerate_id(true); $_SESSION['actor'] = 'staff'; $_SESSION['emp_key'] = $emp['key'];
         }
         header('Location: ?'); exit;
     }
     if ($page === 'logout') { session_destroy(); header('Location: ?'); exit; }
+    // 開いたままの画面も、社員マスタで在籍でなくなったら止める
+    if (khp_actor() === 'staff') {
+        $meRow = khp_emp(khp_me());
+        if (!$meRow || $meRow['status'] !== 'active') {
+            unset($_SESSION['actor'], $_SESSION['emp_key']);
+            khp_login_page('在籍中ではないため、ログインを終わりました'); exit;
+        }
+    }
     if (khp_actor() === '') { khp_login_page(); exit; }
     $actor = khp_actor();
     $me = khp_me();
